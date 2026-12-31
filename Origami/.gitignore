@@ -53,6 +53,8 @@ out/
 
 # 3D assets & large binary models
 *.glb
+# Saved models for the example sketches
+!frontend/public/samples/*.glb
 *.gltf
 *.bin
 *.obj

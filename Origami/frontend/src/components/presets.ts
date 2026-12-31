@@ -7,6 +7,8 @@ export interface PresetItem {
   /** Line icon: the shapes from `draw`, with the drawing's centre at 0,0. */
   icon: string;
   prompt: string;
+  /** A 3D model made earlier from this drawing and prompt, so showing it uses no GPU time. */
+  model?: string;
   draw: (ctx: CanvasRenderingContext2D, width: number, height: number) => void;
 }
 
@@ -96,6 +98,7 @@ export const PRESETS: PresetItem[] = [
     emoji: "🦢",
     icon: "M-90 40-20 50 80 30 40-20H-40ZM-40-20-80-90-110-80-65-10M-20 50 0-80 40-20M0-80 70-40",
     prompt: "an origami folded paper swan geometric low poly",
+    model: "/samples/swan.glb",
     draw: (ctx, width, height) => {
       const cx = width / 2;
       const cy = height / 2;

@@ -7,9 +7,13 @@ import { DrawStrip, DrawStripHandle } from "../components/DrawStrip";
 import { DescribeStrip } from "../components/DescribeStrip";
 import { Viewport3D } from "../components/Viewport3D";
 import { GuideDrawer } from "../components/GuideDrawer";
+import { PRESETS, PresetItem } from "../components/presets";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-const SAMPLE_URL = "/samples/sample_model.glb";
+const SAVED_EXAMPLES = PRESETS.filter((p) => p.model);
+const DEMO = SAVED_EXAMPLES[0];
+
+const QUOTA_MESSAGE = `Today's free 3D runs are used up. Try the ${SAVED_EXAMPLES.map((p) => p.label).join(" or ")} example, or come back tomorrow.`;
 
 interface Generate3DResponse {
   status: string;
@@ -37,6 +41,7 @@ export default function OrigamiStudioPage() {
   const [detectedLabel, setDetectedLabel] = useState<string | null>(null);
   const [inferenceTime, setInferenceTime] = useState<number | null>(null);
   const [isPreview, setIsPreview] = useState(false);
+  const [isExample, setIsExample] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
   const [hasDrawn, setHasDrawn] = useState(false);
@@ -51,6 +56,20 @@ export default function OrigamiStudioPage() {
     blobUrlRef.current = url;
     setModelUrl(url);
   }, []);
+
+  /** Shows a preset's saved model. Throws if the file can't be loaded. */
+  const showExample = useCallback(
+    async (preset: PresetItem) => {
+      const res = await fetch(preset.model!);
+      if (!res.ok) throw new Error(`Saved model request failed (${res.status})`);
+      showModel(URL.createObjectURL(await res.blob()));
+      setDetectedLabel(preset.name);
+      setInferenceTime(null);
+      setIsPreview(false);
+      setIsExample(true);
+    },
+    [showModel]
+  );
 
   // Health check
   useEffect(() => {
@@ -86,6 +105,18 @@ export default function OrigamiStudioPage() {
       setIsLoading(true);
       setError(null);
       try {
+        // An example nobody has changed already has its model
+        const presetId = drawRef.current?.presetId();
+        const saved = SAVED_EXAMPLES.find((p) => p.id === presetId && p.prompt === prompt.trim());
+        if (saved) {
+          try {
+            await showExample(saved);
+            return;
+          } catch {
+            /* no saved model after all, so make one */
+          }
+        }
+
         const res = await fetch(`${API_BASE}/api/generate-3d`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -100,7 +131,7 @@ export default function OrigamiStudioPage() {
           let detail = `Server error (${res.status})`;
           try {
             const j = await res.json();
-            if (j?.detail) detail = j.detail;
+            if (j?.detail) detail = /zerogpu/i.test(j.detail) ? QUOTA_MESSAGE : j.detail;
           } catch {
             /* ignore */
           }
@@ -114,6 +145,7 @@ export default function OrigamiStudioPage() {
         setDetectedLabel(data.detected_label || null);
         setInferenceTime(data.inference_time_seconds ?? null);
         setIsPreview(!!data.is_preview);
+        setIsExample(false);
         setBackendOnline(true);
       } catch (err: unknown) {
         const isNetwork = err instanceof TypeError;
@@ -129,7 +161,7 @@ export default function OrigamiStudioPage() {
         setIsLoading(false);
       }
     },
-    [hasDrawn, isLoading, prompt, removeBackground, showModel]
+    [hasDrawn, isLoading, prompt, removeBackground, showExample, showModel]
   );
 
   useEffect(() => {
@@ -145,16 +177,11 @@ export default function OrigamiStudioPage() {
   const handleLoadSample = useCallback(async () => {
     setError(null);
     try {
-      const res = await fetch(SAMPLE_URL);
-      if (!res.ok) throw new Error(`Sample request failed (${res.status})`);
-      showModel(URL.createObjectURL(await res.blob()));
-      setDetectedLabel("Origami Crane Demo");
-      setInferenceTime(null);
-      setIsPreview(true);
+      await showExample(DEMO);
     } catch {
-      setError("Couldn't load the demo model. The sample file is missing from this install.");
+      setError("Couldn't load the demo model. Check your connection and try again.");
     }
-  }, [showModel]);
+  }, [showExample]);
 
   const handleModelError = useCallback(() => {
     setModelUrl(null);
@@ -203,6 +230,7 @@ export default function OrigamiStudioPage() {
           modelUrl={modelUrl}
           isLoading={isLoading}
           detectedLabel={detectedLabel}
+          isExample={isExample}
           inferenceTime={inferenceTime}
           elapsedSeconds={elapsedSeconds}
           onLoadSample={handleLoadSample}

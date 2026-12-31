@@ -21,6 +21,8 @@ interface Viewport3DProps {
   detectedLabel: string | null;
   inferenceTime: number | null;
   elapsedSeconds: number;
+  /** The model was made earlier, not from this visit's drawing. */
+  isExample?: boolean;
   onLoadSample?: () => void;
   /** Called when the model file cannot be loaded or read. */
   onModelError?: () => void;
@@ -139,6 +141,7 @@ export function Viewport3D({
   detectedLabel,
   inferenceTime,
   elapsedSeconds,
+  isExample,
   onLoadSample,
   onModelError,
 }: Viewport3DProps) {
@@ -268,7 +271,7 @@ export function Viewport3D({
                   {detectedLabel || "Your model"}
                 </h3>
                 <p className="text-[19px] leading-6 font-semibold">
-                  {inferenceTime != null ? `Ready in ${inferenceTime.toFixed(1)} seconds` : "Ready"}
+                  {isExample ? "Ready-made example" : inferenceTime != null ? `Ready in ${inferenceTime.toFixed(1)} seconds` : "Ready"}
                 </p>
               </>
             ) : (

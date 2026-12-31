@@ -11,6 +11,8 @@ export interface DrawStripHandle {
   /** The current drawing as a PNG data URL, or null before the canvas is ready. */
   toImage: () => string | null;
   loadPreset: (id: string) => void;
+  /** The preset on the canvas, or null once the drawing has been changed. */
+  presetId: () => string | null;
 }
 
 interface DrawStripProps {
@@ -280,8 +282,9 @@ export const DrawStrip = forwardRef<DrawStripHandle, DrawStripProps>(function Dr
         const preset = PRESETS.find((p) => p.id === id);
         if (preset) loadPreset(preset);
       },
+      presetId: () => activePreset,
     }),
-    [loadPreset]
+    [activePreset, loadPreset]
   );
 
   const handleImageFile = (file: File) => {

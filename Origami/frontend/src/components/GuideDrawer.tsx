@@ -47,9 +47,9 @@ const FAQ = [
     answer: "Standard binary .GLB meshes compatible with Blender, Unreal Engine, Unity, Godot, and Three.js.",
   },
   {
-    question: "Why am I seeing a demo model?",
+    question: "Why did it say the free runs are used up?",
     answer:
-      "The free Hugging Face ZeroGPU queue occasionally hits its rate limit. Origami serves a high-fidelity sample crane mesh so your workflow never breaks while the quota resets.",
+      "Origami makes 3D models with free Hugging Face GPU time, which everyone shares and which resets each day. The Swan example and the demo model are ready-made, so they always work.",
   },
 ];
 
