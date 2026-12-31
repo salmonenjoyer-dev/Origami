@@ -10,5 +10,6 @@ venv/
 __pycache__/
 *.pyc
 .next/
+out/
 dist/
 build/

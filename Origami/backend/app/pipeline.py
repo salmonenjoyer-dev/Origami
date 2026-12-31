@@ -13,7 +13,7 @@ from dotenv import load_dotenv
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(dotenv_path=_BACKEND_DIR / ".env")
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageFilter
 from google import genai
 from google.genai import errors as genai_errors
 from gradio_client import Client, handle_file
@@ -21,17 +21,28 @@ from gradio_client import Client, handle_file
 from app.schemas import GenerationRequest, GenerationResponse, PipelineError
 
 
+# Tried in order, cheapest first. Use exact stable names from
+# https://ai.google.dev/gemini-api/docs/models: retired names return 404.
 _GEMINI_MODELS = [
-    "gemini-flash-lite-latest",
+    "gemini-3.5-flash-lite",
     "gemini-3.8-flash",
-    "gemini-2.5-flash",
-    "gemini-1.5-flash",
+    "gemini-3.6-flash",
 ]
 _RETRYABLE_CODES = {429, 500, 503, 504}
 _MAX_RETRIES = 3
 _BASE_DELAY = 1.5
 
-_DEFAULT_HF_SPACES = ["Daankular/TripoSG", "VAST-AI/TripoSG"]
+# Paid per picture (no free tier), so it only runs on outline sketches
+_GEMINI_IMAGE_MODEL = "gemini-3.1-flash-lite-image"
+_GEMINI_IMAGE_TIMEOUT_SECONDS = 60
+
+_DEFAULT_HF_SPACES = ["tencent/Hunyuan3D-2.1", "VAST-AI/TripoSG"]
+_HF_TIMEOUT_SECONDS = 60  # Spaces can take a while to answer when they wake up
+# Served, marked as a preview, when no Space can generate
+_FALLBACK_GLBS = [
+    Path(__file__).resolve().parent / "sample_model.glb",
+    _BACKEND_DIR / "tests" / "output_test.glb",
+]
 _SEED = 0
 _NUM_INFERENCE_STEPS = 50
 _GUIDANCE_SCALE = 7.0
@@ -93,10 +104,17 @@ def _describe_image(
                     print(f"[gemini] {model} quota exhausted, trying next model...")
                     break
 
-                if code not in _RETRYABLE_CODES:
+                # Every model shares the key, so a rejected key ends it here
+                if code == 401 or "api key" in msg:
                     raise PipelineError(
                         f"Gemini conditioning failed: {exc}"
                     ) from exc
+
+                # Anything else that won't pass on retry (e.g. 404 for a retired
+                # model) may only affect this model, so try the next one
+                if code not in _RETRYABLE_CODES:
+                    print(f"[gemini] {model} returned {code}, trying next model...")
+                    break
                 if attempt < _MAX_RETRIES - 1:
                     delay = _BASE_DELAY * (2**attempt) + random.uniform(0, 1)
                     print(
@@ -111,6 +129,56 @@ def _describe_image(
     raise PipelineError(
         f"Gemini conditioning failed after retries on all models: {last_exc}"
     ) from last_exc
+
+
+def _is_outline_sketch(image: Image.Image) -> bool:
+    """True for thin lines on a white page, False for photos and filled-in drawings."""
+    small = image.convert("RGB")
+    small.thumbnail((256, 256))
+    red, green, blue = small.split()
+    darkest = ImageChops.darker(ImageChops.darker(red, green), blue)
+    ink = darkest.point(lambda value: 255 if value < 225 else 0)
+    ink_pixels = ink.histogram()[255]
+    if not 0 < ink_pixels < 0.5 * ink.width * ink.height:
+        return False
+    # Thinning removes pen lines and leaves the middle of filled areas. 19 is
+    # just wider than the thickest studio pen (28px) at this size.
+    solid_pixels = ink.filter(ImageFilter.MinFilter(19)).histogram()[255]
+    return solid_pixels < 0.02 * ink_pixels
+
+
+def _shade_sketch(
+    image: Image.Image, description: str, prompt: str | None, api_key: str
+) -> Image.Image:
+    """Ask Gemini to turn an outline into a shaded picture with visible volume."""
+    instructions = (
+        f"Turn this line drawing of {description} into a clean, shaded render of "
+        "one solid 3D object. Keep the drawing's shape, proportions and parts. "
+        "Fill in the surfaces: the lines are edges, not wires. Show it from a "
+        "slight three-quarter angle with soft, even light, centred and fully in "
+        "frame, on a plain white background. No text, outlines, ground or shadow."
+    )
+    if prompt:
+        instructions += f"\nThe artist describes it as: {prompt}"
+
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    client = genai.Client(api_key=api_key)
+    interaction = client.interactions.create(
+        model=_GEMINI_IMAGE_MODEL,
+        input=[
+            {"type": "text", "text": instructions},
+            {
+                "type": "image",
+                "data": base64.b64encode(buffer.getvalue()).decode("ascii"),
+                "mime_type": "image/png",
+            },
+        ],
+        timeout=_GEMINI_IMAGE_TIMEOUT_SECONDS,
+    )
+    if interaction.output_image is None:
+        raise ValueError("Gemini returned no picture")
+    return _decode_image(interaction.output_image.data)
 
 
 def _find_glb_path(result: Any) -> Path:
@@ -148,84 +216,104 @@ def _image_result_path(result: Any) -> str:
     raise ValueError(f"Unexpected segmentation result: {result!r}")
 
 
+def _run_hunyuan(client: Client, image_path: str, remove_background: bool) -> Any:
+    return client.predict(
+        image=handle_file(image_path),
+        seed=_SEED,
+        randomize_seed=False,
+        check_box_rembg=remove_background,
+        api_name="/shape_generation",
+    )
+
+
+def _run_triposg(client: Client, image_path: str, remove_background: bool) -> Any:
+    # Ensure session directory exists if required by the Space
+    try:
+        client.predict(api_name="/start_session")
+    except Exception:
+        pass
+
+    mesh_input = image_path
+    if remove_background:
+        try:
+            seg_result = client.predict(
+                image=handle_file(image_path),
+                api_name="/run_segmentation",
+            )
+            mesh_input = _image_result_path(seg_result)
+        except Exception as seg_exc:
+            if _is_quota_error(seg_exc):
+                raise
+            print(
+                f"[pipeline] Background segmentation failed ({seg_exc}), "
+                "proceeding with original image."
+            )
+
+    return client.predict(
+        image=handle_file(mesh_input),
+        seed=_SEED,
+        num_inference_steps=_NUM_INFERENCE_STEPS,
+        guidance_scale=_GUIDANCE_SCALE,
+        simplify=_SIMPLIFY,
+        target_face_num=_TARGET_FACE_NUM,
+        api_name="/image_to_3d",
+    )
+
+
+def _is_quota_error(exc: Exception) -> bool:
+    return "exceeded your zerogpu" in str(exc).lower()
+
+
 def _generate_mesh(
     image: Image.Image,
     remove_background: bool,
     token: str | None,
-) -> str:
+) -> tuple[str, bool]:
+    """Return the GLB as base64, and whether it is only the preview mesh."""
     temp_path: str | None = None
     try:
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as image_file:
             temp_path = image_file.name
         image.save(temp_path, format="PNG")
 
-        candidate_spaces: list[str] = []
-        configured_space = os.getenv("HF_SPACE")
-        if configured_space and configured_space.strip():
-            candidate_spaces.append(configured_space.strip())
-        for s in _DEFAULT_HF_SPACES:
-            if s not in candidate_spaces:
-                candidate_spaces.append(s)
+        configured_space = (os.getenv("HF_SPACE") or "").strip()
+        # dict.fromkeys drops duplicates and keeps the order
+        candidate_spaces = dict.fromkeys(
+            filter(None, [configured_space, *_DEFAULT_HF_SPACES])
+        )
 
-        last_exc: Exception | None = None
+        failures: list[str] = []
         for space in candidate_spaces:
             try:
                 print(f"[pipeline] Connecting to HF Space: {space}...")
-                client = Client(space, token=token or None)
-
-                # Ensure session directory exists if required by the Space
-                try:
-                    client.predict(api_name="/start_session")
-                except Exception:
-                    pass
-
-                mesh_input = temp_path
-                if remove_background:
-                    try:
-                        seg_result = client.predict(
-                            image=handle_file(temp_path),
-                            api_name="/run_segmentation",
-                        )
-                        mesh_input = _image_result_path(seg_result)
-                    except Exception as seg_exc:
-                        print(
-                            f"[pipeline] Background segmentation failed ({seg_exc}), "
-                            "proceeding with original image."
-                        )
-
-                result = client.predict(
-                    image=handle_file(mesh_input),
-                    seed=_SEED,
-                    num_inference_steps=_NUM_INFERENCE_STEPS,
-                    guidance_scale=_GUIDANCE_SCALE,
-                    simplify=_SIMPLIFY,
-                    target_face_num=_TARGET_FACE_NUM,
-                    api_name="/image_to_3d",
+                client = Client(
+                    space,
+                    token=token or None,
+                    httpx_kwargs={"timeout": _HF_TIMEOUT_SECONDS},
                 )
-                glb_path = _find_glb_path(result)
+                run = _run_hunyuan if "hunyuan3d" in space.lower() else _run_triposg
+                glb_path = _find_glb_path(run(client, temp_path, remove_background))
                 return (base64.b64encode(glb_path.read_bytes()).decode("ascii"), False)
             except Exception as exc:
                 print(f"[pipeline] Generation failed on space '{space}': {exc}")
-                last_exc = exc
-                continue
+                # The quota belongs to the account, so other Spaces would refuse too
+                if _is_quota_error(exc):
+                    failures = [str(exc)]
+                    break
+                failures.append(f"{space}: {exc}")
 
         # If generation failed on all spaces (rate limits, queue exhaustion, or space offline),
         # serve the fallback 3D mesh preview so the user experience is preserved.
-        fallback_paths = [
-            Path(__file__).resolve().parent / "sample_model.glb",
-            _BACKEND_DIR / "tests" / "output_test.glb",
-        ]
-        for fb in fallback_paths:
+        reason = "; ".join(failures)
+        for fb in _FALLBACK_GLBS:
             if fb.is_file() and fb.stat().st_size > 0:
                 print(
-                    f"[pipeline] Upstream 3D spaces unavailable ({last_exc}). "
+                    f"[pipeline] Upstream 3D spaces unavailable ({reason}). "
                     "Serving fallback 3D mesh preview."
                 )
                 return (base64.b64encode(fb.read_bytes()).decode("ascii"), True)
 
-        raise PipelineError(
-            f"3D mesh generation failed on all candidate spaces: {last_exc}"
-        ) from last_exc
+        raise PipelineError(f"3D mesh generation failed. {reason}")
     finally:
         if temp_path:
             try:
@@ -239,11 +327,10 @@ async def generate_model(request: GenerationRequest) -> GenerationResponse:
     image = _decode_image(request.image_base64)
 
     gemini_api_key = os.getenv("GEMINI_API_KEY")
-    if not gemini_api_key:
-        raise PipelineError("GEMINI_API_KEY is not configured")
-
     description: str
     try:
+        if not gemini_api_key:
+            raise PipelineError("GEMINI_API_KEY is not configured")
         description = await asyncio.to_thread(
             _describe_image, image, request.prompt, gemini_api_key
         )
@@ -251,11 +338,23 @@ async def generate_model(request: GenerationRequest) -> GenerationResponse:
         print(f"[pipeline] Gemini conditioning warning: {exc}, using prompt or fallback.")
         description = request.prompt or "3D model"
 
+    remove_background = request.remove_background
+    shading_on = os.getenv("SHADE_SKETCHES", "true").strip().lower() != "false"
+    if gemini_api_key and shading_on and _is_outline_sketch(image):
+        try:
+            image = await asyncio.to_thread(
+                _shade_sketch, image, description, request.prompt, gemini_api_key
+            )
+            # The white backdrop is ours, and would become a slab in the mesh
+            remove_background = True
+        except Exception as exc:
+            print(f"[pipeline] Sketch shading failed ({exc}), using the sketch as drawn.")
+
     try:
         glb_base64, is_preview = await asyncio.to_thread(
             _generate_mesh,
             image,
-            request.remove_background,
+            remove_background,
             os.getenv("HF_TOKEN"),
         )
     except PipelineError:

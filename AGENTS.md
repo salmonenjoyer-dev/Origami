@@ -1,6 +1,6 @@
 # Origami
 
-Sketch-to-3D studio: Next.js 14 + React Three Fiber frontend, FastAPI backend that sends the sketch to Gemini for conditioning, then to the TripoSG Hugging Face Space for mesh reconstruction.
+Sketch-to-3D studio: Next.js 14 + React Three Fiber frontend, FastAPI backend that sends the sketch to Gemini for conditioning, then to a Hugging Face Space (Hunyuan3D-2.1, falling back to TripoSG) for mesh reconstruction.
 
 ## Commands
 

@@ -1,6 +1,6 @@
 # Origami Studio 2.0 🦢
 
-Origami is an AI 2D-to-3D creative studio that turns hand-drawn sketches and doodles into interactive 3D meshes using Google Gemini vision models and Hugging Face 3D reconstruction transformers (TripoSG).
+Origami is an AI 2D-to-3D creative studio that turns hand-drawn sketches and doodles into interactive 3D meshes using Google Gemini vision models and Hugging Face 3D reconstruction transformers (Hunyuan3D, TripoSG).
 
 ![Origami Studio: sketch canvas on the left, 3D viewport on the right](docs/studio.png)
 

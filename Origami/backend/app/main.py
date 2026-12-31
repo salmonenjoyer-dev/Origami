@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -12,6 +13,14 @@ from fastapi.responses import JSONResponse
 from app.pipeline import PipelineError, generate_model
 from app.schemas import GenerationRequest, GenerationResponse
 
+
+
+def allowed_origins() -> list[str]:
+    """Live sites that may call the API, from ALLOWED_ORIGINS (comma-separated)."""
+    origins = os.getenv("ALLOWED_ORIGINS", "").split(",")
+    return [origin.strip().rstrip("/") for origin in origins if origin.strip()]
+
+
 app = FastAPI(title="Origami API")
 
 app.add_middleware(
@@ -21,6 +30,7 @@ app.add_middleware(
         "http://127.0.0.1:3000",
         "http://localhost:3001",
         "http://127.0.0.1:3001",
+        *allowed_origins(),
     ],
     allow_origin_regex=r"http://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_credentials=True,
