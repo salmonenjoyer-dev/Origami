@@ -1,15 +1,33 @@
 import type { Config } from "tailwindcss";
+import plugin from "tailwindcss/plugin";
 
 const config: Config = {
   content: ["./src/**/*.{ts,tsx}"],
   theme: {
     extend: {
       fontFamily: {
-        sans: ["var(--font-inter)", "system-ui", "sans-serif"],
-        display: ["var(--font-display)", "var(--font-inter)", "system-ui", "sans-serif"],
+        sans: ["var(--font-body)", "system-ui", "sans-serif"],
+        display: ["var(--font-heading)", "var(--font-body)", "system-ui", "sans-serif"],
+      },
+      borderWidth: {
+        3: "3px",
+      },
+      outlineWidth: {
+        3: "3px",
       },
       colors: {
-        /* Semantic monochrome tokens (defined in globals.css) */
+        /* Torn zine palette (defined in globals.css) */
+        ink: "rgb(var(--ink) / <alpha-value>)",
+        paper: "rgb(var(--paper) / <alpha-value>)",
+        yellow: "rgb(var(--yellow) / <alpha-value>)",
+        blue: {
+          DEFAULT: "rgb(var(--blue) / <alpha-value>)",
+          dark: "rgb(var(--blue-dark) / <alpha-value>)",
+        },
+        pink: "rgb(var(--pink) / <alpha-value>)",
+        grey: "rgb(var(--grey) / <alpha-value>)",
+
+        /* Neutral aliases still used by the marketing sections in components/site */
         canvas: "rgb(var(--bg) / <alpha-value>)",
         surface: {
           DEFAULT: "rgb(var(--surface) / <alpha-value>)",
@@ -64,7 +82,13 @@ const config: Config = {
       },
     },
   },
-  plugins: [],
+  plugins: [
+    // Side-by-side strips in a short window: tighten controls so they fit.
+    // `:root` lifts these rules above lg: and xl:. A custom screen would turn off max-* variants.
+    plugin(({ addVariant }) => {
+      addVariant("short", "@media (min-width: 1024px) and (max-height: 820px) { :root & }");
+    }),
+  ],
 };
 
 export default config;

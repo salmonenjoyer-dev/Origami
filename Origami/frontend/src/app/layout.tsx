@@ -1,16 +1,18 @@
 import type { Metadata, Viewport } from "next";
-import { Inter, Space_Grotesk } from "next/font/google";
+import { Dela_Gothic_One, Familjen_Grotesk } from "next/font/google";
 import "./globals.css";
 
-const inter = Inter({
+const heading = Dela_Gothic_One({
+  weight: "400",
   subsets: ["latin"],
-  variable: "--font-inter",
+  variable: "--font-heading",
   display: "swap",
 });
 
-const display = Space_Grotesk({
+const body = Familjen_Grotesk({
+  weight: ["500", "600", "700"],
   subsets: ["latin"],
-  variable: "--font-display",
+  variable: "--font-body",
   display: "swap",
 });
 
@@ -26,19 +28,16 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  colorScheme: "light dark",
-  themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
-    { media: "(prefers-color-scheme: dark)", color: "#000000" },
-  ],
+  colorScheme: "light",
+  themeColor: "#141414",
 };
 
 export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={`${inter.variable} ${display.variable}`}>
-      <body className="font-sans bg-canvas text-fg antialiased selection:bg-fg selection:text-canvas">
+    <html lang="en" className={`${heading.variable} ${body.variable}`}>
+      <body className="font-sans font-medium bg-paper text-ink antialiased selection:bg-pink selection:text-ink">
         {children}
       </body>
     </html>

@@ -1,154 +1,163 @@
 "use client";
 
-import React, { useEffect } from "react";
+import React, { useEffect, useRef } from "react";
+import { Icon } from "./Icon";
 
 interface GuideDrawerProps {
   isOpen: boolean;
   onClose: () => void;
 }
 
-export function GuideDrawer({ isOpen, onClose }: GuideDrawerProps) {
-  // Close on Escape key
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    if (isOpen) {
-      window.addEventListener("keydown", onKeyDown);
-      return () => window.removeEventListener("keydown", onKeyDown);
-    }
-  }, [isOpen, onClose]);
+const STEPS = [
+  {
+    title: "Draw or drop an image.",
+    body: <>In strip 1, draw with the pen or shade tool, drop in an image, or start from a ready-made drawing.</>,
+  },
+  {
+    title: "Describe it.",
+    body: (
+      <>
+        In strip 2, type what you drew (e.g. <em>&quot;ceramic coffee mug&quot;</em>) and tick styles like <em>low poly</em>. Tick a style again to remove it.
+      </>
+    ),
+  },
+  {
+    title: "Generate and fold.",
+    body: (
+      <>
+        Click <strong>Generate 3D</strong> (or press <Key>Ctrl + Enter</Key>). In strip 3, turn your model around, switch on the wireframe, and download the{" "}
+        <strong>.GLB</strong> file.
+      </>
+    ),
+  },
+];
 
-  if (!isOpen) return null;
+const SHORTCUTS = [
+  ["Generate 3D", "Ctrl + Enter"],
+  ["Undo stroke", "Ctrl + Z"],
+  ["Turn the model", "Left drag"],
+  ["Zoom", "Scroll"],
+  ["Pan", "Right drag"],
+  ["Exit fullscreen", "Esc"],
+];
+
+const FAQ = [
+  {
+    question: "What file format do I get?",
+    answer: "Standard binary .GLB meshes compatible with Blender, Unreal Engine, Unity, Godot, and Three.js.",
+  },
+  {
+    question: "Why am I seeing a demo model?",
+    answer:
+      "The free Hugging Face ZeroGPU queue occasionally hits its rate limit. Origami serves a high-fidelity sample crane mesh so your workflow never breaks while the quota resets.",
+  },
+];
+
+function Key({ children }: { children: React.ReactNode }) {
+  return <kbd className="inline-block border-2 border-ink bg-paper px-2 font-sans text-base font-bold whitespace-nowrap">{children}</kbd>;
+}
+
+function Heading({ children }: { children: React.ReactNode }) {
+  return <h3 className="mb-3 font-display font-normal text-xl">{children}</h3>;
+}
+
+export function GuideDrawer({ isOpen, onClose }: GuideDrawerProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  // A native modal dialog traps focus, closes on Escape and hands focus back.
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (isOpen && !dialog.open) dialog.showModal();
+    if (!isOpen && dialog.open) dialog.close();
+  }, [isOpen]);
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end">
-      {/* Backdrop */}
-      <div
-        className="fixed inset-0 bg-black/60 backdrop-blur-sm transition-opacity"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-
-      {/* Drawer */}
-      <div className="relative w-full max-w-md bg-surface border-l border-line shadow-2xl h-full flex flex-col overflow-hidden animate-slide-left">
-        {/* Header */}
-        <div className="px-6 h-16 border-b border-line flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <span className="text-xl">📖</span>
-            <h2 className="font-display font-semibold text-lg text-fg">Origami Studio Guide</h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="icon-btn !h-8 !w-8"
-            aria-label="Close guide"
-          >
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-            </svg>
+    <dialog
+      ref={dialogRef}
+      onClose={onClose}
+      onClick={(e) => {
+        // The dialog's own box is fully covered, so a click on it is a click on the backdrop.
+        if (e.target === e.currentTarget) onClose();
+      }}
+      aria-labelledby="guide-title"
+      className="guide-dialog m-0 ml-auto h-dvh max-h-none w-full max-w-[480px] p-0 bg-paper text-ink sm:border-l-3 border-ink"
+    >
+      <div className="flex h-full flex-col">
+        <div className="shrink-0 flex items-center justify-between gap-4 px-6 py-3 bg-yellow border-b-3 border-ink">
+          <h2 id="guide-title" className="font-display font-normal text-[26px] leading-tight">
+            Origami guide
+          </h2>
+          <button type="button" onClick={onClose} aria-label="Close guide" className="grid place-items-center w-11 h-11 shrink-0 hover:bg-ink hover:text-yellow">
+            <Icon name="close" className="w-6 h-6" strokeWidth={3} />
           </button>
         </div>
 
-        {/* Content */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-8 text-sm">
-          {/* Quick Start */}
-          <section className="space-y-3">
-            <h3 className="font-semibold text-fg-muted uppercase tracking-wider text-xs">
-              Quick Start
-            </h3>
-            <ol className="space-y-3 text-fg-muted">
-              <li className="flex items-start gap-3">
-                <span className="w-6 h-6 rounded-full bg-surface-2 text-fg font-mono text-xs flex items-center justify-center shrink-0 border border-line">
-                  1
-                </span>
-                <div>
-                  <strong className="text-fg">Sketch or drop an image:</strong> Draw in the left pane using the pen, shading, or preset doodles.
-                </div>
-              </li>
-              <li className="flex items-start gap-3">
-                <span className="w-6 h-6 rounded-full bg-surface-2 text-fg font-mono text-xs flex items-center justify-center shrink-0 border border-line">
-                  2
-                </span>
-                <div>
-                  <strong className="text-fg">Add a prompt:</strong> Type what you drew (e.g. <em>&quot;ceramic coffee mug&quot;</em>) and select style tags like <em>low poly</em>.
-                </div>
-              </li>
-              <li className="flex items-start gap-3">
-                <span className="w-6 h-6 rounded-full bg-surface-2 text-fg font-mono text-xs flex items-center justify-center shrink-0 border border-line">
-                  3
-                </span>
-                <div>
-                  <strong className="text-fg">Generate &amp; Orbit:</strong> Click <strong>Generate 3D</strong> (or press <kbd className="px-1.5 py-0.5 rounded bg-surface-2 border border-line font-mono text-xs">Ctrl+Enter</kbd>). Interact with your mesh, toggle wireframe, and download the <code className="text-fg font-mono">.GLB</code> file.
-                </div>
-              </li>
+        <div className="strip-scroll flex-1 overflow-y-auto p-6 space-y-8 text-[17px] leading-relaxed">
+          <section>
+            <Heading>Quick start</Heading>
+            <ol className="space-y-4">
+              {STEPS.map((step, i) => (
+                <li key={step.title} className="flex items-start gap-3">
+                  <span aria-hidden="true" className="grid place-items-center w-9 h-9 shrink-0 bg-pink font-display text-lg">
+                    {i + 1}
+                  </span>
+                  <p>
+                    <strong>{step.title}</strong> {step.body}
+                  </p>
+                </li>
+              ))}
             </ol>
           </section>
 
-          {/* Keyboard Shortcuts */}
-          <section className="space-y-3">
-            <h3 className="font-semibold text-fg-muted uppercase tracking-wider text-xs">
-              Shortcuts
-            </h3>
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <div className="p-2.5 rounded-lg bg-canvas border border-line flex items-center justify-between">
-                <span className="text-fg-muted">Generate 3D</span>
-                <kbd className="px-2 py-0.5 rounded bg-surface-2 border border-line font-mono text-fg">Ctrl + ↵</kbd>
-              </div>
-              <div className="p-2.5 rounded-lg bg-canvas border border-line flex items-center justify-between">
-                <span className="text-fg-muted">Undo Stroke</span>
-                <kbd className="px-2 py-0.5 rounded bg-surface-2 border border-line font-mono text-fg">Ctrl + Z</kbd>
-              </div>
-              <div className="p-2.5 rounded-lg bg-canvas border border-line flex items-center justify-between">
-                <span className="text-fg-muted">Orbit 3D</span>
-                <span className="text-fg">Left Drag</span>
-              </div>
-              <div className="p-2.5 rounded-lg bg-canvas border border-line flex items-center justify-between">
-                <span className="text-fg-muted">Zoom / Pan</span>
-                <span className="text-fg">Scroll / Right Drag</span>
-              </div>
-            </div>
+          <section>
+            <Heading>Shortcuts</Heading>
+            <dl className="border-t-2 border-ink">
+              {SHORTCUTS.map(([name, keys]) => (
+                <div key={name} className="flex items-center justify-between gap-3 py-2 border-b-2 border-ink">
+                  <dt>{name}</dt>
+                  <dd>
+                    <Key>{keys}</Key>
+                  </dd>
+                </div>
+              ))}
+            </dl>
           </section>
 
-          {/* Sketching Tips */}
-          <section className="space-y-3">
-            <h3 className="font-semibold text-fg-muted uppercase tracking-wider text-xs">
-              Tips for Best 3D Results
-            </h3>
-            <ul className="space-y-2 text-fg-muted list-disc list-inside">
+          <section>
+            <Heading>Tips for the best 3D results</Heading>
+            <ul className="space-y-2 list-disc pl-5 marker:text-pink">
               <li>Draw clear, closed outlines with good contrast.</li>
               <li>Focus on a single central object rather than a full landscape.</li>
-              <li>Use the <strong>Remove BG</strong> option if your uploaded photo has a messy background.</li>
-              <li>Include descriptive prompts like <em>&quot;wooden chair, isometric&quot;</em> to guide geometry.</li>
+              <li>
+                Keep <strong>Remove background</strong> on if your uploaded photo has a messy background.
+              </li>
+              <li>
+                Include descriptive prompts like <em>&quot;wooden chair, isometric&quot;</em> to guide geometry.
+              </li>
             </ul>
           </section>
 
-          {/* FAQ */}
-          <section className="space-y-3">
-            <h3 className="font-semibold text-fg-muted uppercase tracking-wider text-xs">
-              Frequently Asked Questions
-            </h3>
-            <div className="space-y-3">
-              <div className="p-3 rounded-xl bg-canvas border border-line">
-                <p className="font-medium text-fg mb-1">What file format do I get?</p>
-                <p className="text-fg-muted text-xs">Standard binary <code className="text-fg font-mono">.GLB</code> meshes compatible with Blender, Unreal Engine, Unity, Godot, and Three.js.</p>
-              </div>
-              <div className="p-3 rounded-xl bg-canvas border border-line">
-                <p className="font-medium text-fg mb-1">Why am I seeing a demo model?</p>
-                <p className="text-fg-muted text-xs">The free Hugging Face ZeroGPU queue occasionally hits its rate limit. Origami serves a high-fidelity sample crane mesh so your workflow never breaks while the quota resets.</p>
-              </div>
+          <section>
+            <Heading>Frequently asked questions</Heading>
+            <div className="space-y-4">
+              {FAQ.map((item) => (
+                <div key={item.question} className="bg-grey p-4">
+                  <p className="font-bold">{item.question}</p>
+                  <p>{item.answer}</p>
+                </div>
+              ))}
             </div>
           </section>
         </div>
 
-        {/* Footer */}
-        <div className="p-4 border-t border-line bg-canvas flex items-center justify-between text-xs text-fg-faint">
+        <div className="shrink-0 flex items-center justify-between gap-4 px-6 py-3 border-t-3 border-ink text-base">
           <span>Origami Studio 2.0</span>
-          <button type="button" onClick={onClose} className="btn-secondary !h-8 !px-3 !text-xs">
+          <button type="button" onClick={onClose} className="h-11 px-5 bg-ink text-paper font-bold hover:bg-pink hover:text-ink">
             Got it
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

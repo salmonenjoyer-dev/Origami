@@ -1,17 +1,17 @@
 "use client";
 
-import React, { useState, useRef } from "react";
+import React, { useEffect, useState, useRef, useSyncExternalStore } from "react";
 import dynamic from "next/dynamic";
 import type { ModelViewerProps, LightingMode } from "./ModelViewer";
+import { Halftone } from "./Halftone";
+import { Icon, IconName } from "./Icon";
+import { StepHeading } from "./StepHeading";
 
 // Dynamically import ModelViewer with SSR disabled to prevent hydration mismatch
 const DynamicModelViewer = dynamic<ModelViewerProps>(() => import("./ModelViewer"), {
   ssr: false,
   loading: () => (
-    <div className="w-full h-full flex flex-col items-center justify-center gap-3">
-      <div className="w-8 h-8 border-2 border-line-strong border-t-fg rounded-full animate-spin" />
-      <span className="text-xs text-fg-faint">Starting 3D viewport…</span>
-    </div>
+    <div className="w-full h-full grid place-items-center text-lg font-semibold">Starting 3D viewport…</div>
   ),
 });
 
@@ -22,12 +22,14 @@ interface Viewport3DProps {
   inferenceTime: number | null;
   elapsedSeconds: number;
   onLoadSample?: () => void;
+  /** Called when the model file cannot be loaded or read. */
+  onModelError?: () => void;
 }
 
 const STAGES = [
   { label: "Understanding your sketch", sub: "Gemini vision", until: 4 },
   { label: "Isolating the subject", sub: "Background segmentation", until: 9 },
-  { label: "Building the 3D mesh", sub: "TripoSG reconstruction", until: Infinity },
+  { label: "Building the 3D mesh", sub: "3D reconstruction", until: Infinity },
 ];
 
 const LIGHTS: { id: LightingMode; label: string }[] = [
@@ -37,7 +39,99 @@ const LIGHTS: { id: LightingMode; label: string }[] = [
   { id: "clay", label: "Clay" },
 ];
 
+const CAMERAS = [
+  { id: "iso", label: "Iso" },
+  { id: "front", label: "Front" },
+  { id: "top", label: "Top" },
+] as const;
+
+type CameraPreset = (typeof CAMERAS)[number]["id"];
+
+/** The progress bar assumes a run takes about this long, and waits at 95%. */
+const EXPECTED_SECONDS = 40;
+
+const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
+
+function useReducedMotion(): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      const query = window.matchMedia(REDUCED_MOTION);
+      query.addEventListener("change", onChange);
+      return () => query.removeEventListener("change", onChange);
+    },
+    () => window.matchMedia(REDUCED_MOTION).matches,
+    () => false
+  );
+}
+
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+
+const tab = (active: boolean) =>
+  `h-11 grid place-items-center text-base xl:text-[17px] font-semibold focus-visible:relative focus-visible:z-10 ${
+    active ? "bg-paper text-ink" : "text-paper hover:bg-ink/30"
+  }`;
+
+function ToolButton({ icon, label, pressed, onClick }: { icon: IconName; label: string; pressed?: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      aria-pressed={pressed}
+      onClick={onClick}
+      className={`${tab(!!pressed)} w-11 xl:w-[50px]`}
+    >
+      <Icon name={icon} className="w-[22px] h-[22px]" />
+    </button>
+  );
+}
+
+function Progress({ elapsedSeconds }: { elapsedSeconds: number }) {
+  const activeStage = STAGES.findIndex((s) => elapsedSeconds < s.until);
+  const percent = Math.min(95, (elapsedSeconds / EXPECTED_SECONDS) * 100);
+  return (
+    <div>
+      <div className="flex items-baseline justify-between gap-4">
+        <h3 className="font-display text-[28px] short:text-2xl leading-[1.3]">Generating</h3>
+        <span className="text-xl font-bold tabular-nums">{elapsedSeconds} seconds</span>
+      </div>
+      <p role="status" className="sr-only">
+        {STAGES[activeStage].label}
+      </p>
+      <ol className="mt-2 mb-4 short:my-2 space-y-2 short:space-y-1">
+        {STAGES.map((s, i) => {
+          const done = i < activeStage;
+          const active = i === activeStage;
+          return (
+            <li key={s.label} aria-current={active ? "step" : undefined} className="flex items-center gap-3">
+              <span
+                className={`grid place-items-center w-[22px] h-[22px] shrink-0 border-[2.5px] ${
+                  done ? "bg-yellow border-yellow text-ink" : active ? "bg-pink border-paper motion-safe:animate-pulse" : "border-paper"
+                }`}
+              >
+                {done && <Icon name="check" className="w-[18px] h-[18px]" strokeWidth={3.4} />}
+              </span>
+              <p className="text-lg leading-6 font-semibold">
+                {s.label}
+                <span className="block sm:inline text-base font-medium sm:before:content-['_·_']">{s.sub}</span>
+              </p>
+            </li>
+          );
+        })}
+      </ol>
+      <div
+        role="progressbar"
+        aria-label="Generating your model"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(percent)}
+        className="h-5 border-3 border-paper bg-blue"
+      >
+        <div className="h-full bg-yellow motion-safe:transition-[width] motion-safe:duration-1000" style={{ width: `${percent}%` }} />
+      </div>
+    </div>
+  );
+}
 
 export function Viewport3D({
   modelUrl,
@@ -46,11 +140,15 @@ export function Viewport3D({
   inferenceTime,
   elapsedSeconds,
   onLoadSample,
+  onModelError,
 }: Viewport3DProps) {
   const [wireframe, setWireframe] = useState(false);
-  const [autoRotate, setAutoRotate] = useState(true);
+  const reducedMotion = useReducedMotion();
+  /** Null until the user picks: then it follows the reduced motion setting. */
+  const [autoRotateChoice, setAutoRotateChoice] = useState<boolean | null>(null);
+  const autoRotate = autoRotateChoice ?? !reducedMotion;
   const [lightingMode, setLightingMode] = useState<LightingMode>("studio");
-  const [cameraPreset, setCameraPreset] = useState<"iso" | "front" | "top" | null>("iso");
+  const [cameraPreset, setCameraPreset] = useState<CameraPreset>("iso");
   const [cameraNonce, setCameraNonce] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -75,211 +173,142 @@ export function Viewport3D({
     if (dataUrl) download(dataUrl, detectedLabel ? `origami-render-${slug(detectedLabel)}.png` : "origami-render.png");
   };
 
-  const snap = (p: "iso" | "front" | "top") => {
+  const snap = (p: CameraPreset) => {
     setCameraPreset(p);
     setCameraNonce((n) => n + 1);
   };
 
-  const activeStage = STAGES.findIndex((s) => elapsedSeconds < s.until);
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsFullscreen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isFullscreen]);
 
   return (
-    <div
-      className={`flex flex-col bg-canvas overflow-hidden ${
-        isFullscreen ? "fixed inset-3 sm:inset-6 z-[60] rounded-2xl border border-line shadow-2xl" : "w-full h-full"
-      }`}
+    <section
+      data-strip
+      data-fullscreen={isFullscreen}
+      aria-label="Step 3, fold"
+      className={`min-h-0 min-w-0 bg-blue text-paper [--ring:var(--yellow)] ${isFullscreen ? "fixed inset-0 z-[60]" : "relative z-0"}`}
     >
-      {/* Toolbar */}
-      <div className="px-3 h-12 border-b border-line flex items-center justify-between gap-2 bg-surface">
-        <div className="segmented" role="radiogroup" aria-label="Lighting">
-          {LIGHTS.map((l) => (
-            <button
-              key={l.id}
-              type="button"
-              role="radio"
-              aria-checked={lightingMode === l.id}
-              data-active={lightingMode === l.id}
-              onClick={() => setLightingMode(l.id)}
-            >
-              {l.label}
-            </button>
-          ))}
-        </div>
+      <Halftone />
+      <div className={`strip-scroll relative ${isFullscreen ? "h-full overflow-y-auto" : "lg:h-full lg:overflow-y-auto"}`}>
+        <div
+          className={`flex flex-col px-4 sm:px-8 pt-10 lg:pt-[18px] pb-8 short:pt-2.5 short:pb-5 ${
+            isFullscreen ? "min-h-full" : "lg:min-h-full lg:pl-[45px] lg:pr-6 xl:pr-8"
+          }`}
+        >
+          <StepHeading className="mb-2 lg:mb-[11px] short:mb-1 text-[46px] lg:text-[clamp(32px,3.2vw,46px)]">3 Fold</StepHeading>
 
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            className={`icon-btn text-xs font-medium ${wireframe ? "!text-canvas !bg-fg" : ""}`}
-            onClick={() => setWireframe((v) => !v)}
-            aria-pressed={wireframe}
-            title="Toggle wireframe"
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.6} d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3zm0 0v18M4 7.5l16 9M20 7.5l-16 9" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className={`icon-btn ${autoRotate ? "!text-canvas !bg-fg" : ""}`}
-            onClick={() => setAutoRotate((v) => !v)}
-            aria-pressed={autoRotate}
-            title="Toggle auto-rotate"
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => setIsFullscreen((v) => !v)}
-            aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
-            title={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              {isFullscreen ? (
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M9 9H4m5 0V4m6 5h5m-5 0V4M9 15H4m5 0v5m6-5h5m-5 0v5" />
-              ) : (
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
-              )}
-            </svg>
-          </button>
-        </div>
-      </div>
-
-      {/* Canvas */}
-      <div className="relative flex-1 min-h-0 viewport-bg">
-        <DynamicModelViewer
-          modelUrl={modelUrl}
-          isLoading={isLoading}
-          wireframe={wireframe}
-          autoRotate={autoRotate}
-          lightingMode={lightingMode}
-          cameraPreset={cameraPreset}
-          cameraNonce={cameraNonce}
-          onCaptureRef={captureRef}
-        />
-
-        {/* Overlays */}
-        <div className="absolute top-3 left-3 segmented !bg-canvas/70 backdrop-blur" aria-label="Camera view">
-          {(["iso", "front", "top"] as const).map((p) => (
-            <button key={p} type="button" onClick={() => snap(p)} className="!h-6 !px-2 !text-[11px] capitalize">
-              {p === "iso" ? "Iso" : p}
-            </button>
-          ))}
-        </div>
-
-        {detectedLabel && !isLoading && (
-          <span className="absolute top-3 right-3 max-w-[55%] truncate h-7 px-3 inline-flex items-center rounded-full bg-canvas/70 backdrop-blur border border-line text-xs font-medium text-fg">
-            {detectedLabel}
-          </span>
-        )}
-
-        {!modelUrl && !isLoading && (
-          <div className="absolute bottom-4 inset-x-0 flex flex-col items-center gap-2 z-10 px-4 text-center">
-            <p className="text-xs text-fg-faint">
-              Your model will appear here · drag to orbit · scroll to zoom
-            </p>
-            {onLoadSample && (
+          <div role="group" aria-label="Lighting" className="grid grid-cols-4 shrink-0 bg-blue-dark">
+            {LIGHTS.map((l) => (
               <button
+                key={l.id}
                 type="button"
-                onClick={onLoadSample}
-                className="btn-secondary !h-8 !px-3.5 !text-xs active:scale-95 transition-all shadow-sm"
+                aria-pressed={lightingMode === l.id}
+                onClick={() => setLightingMode(l.id)}
+                className={tab(lightingMode === l.id)}
               >
-                <span>⚡</span>
-                <span>Load Demo 3D Model</span>
+                {l.label}
               </button>
-            )}
+            ))}
           </div>
-        )}
 
-        {isLoading && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center bg-canvas/85 backdrop-blur-md p-6 animate-fade-in">
-            <div className="w-full max-w-xs">
-              <div className="flex items-baseline justify-between mb-5">
-                <h4 className="font-display text-base font-semibold text-fg">Generating</h4>
-                <span className="font-mono text-sm text-fg tabular-nums">{elapsedSeconds}s</span>
-              </div>
-              <ol className="space-y-4">
-                {STAGES.map((s, i) => {
-                  const done = i < activeStage;
-                  const active = i === activeStage;
-                  return (
-                    <li key={s.label} className="flex items-start gap-3">
-                      <span
-                        className={`mt-0.5 w-5 h-5 shrink-0 rounded-full flex items-center justify-center border ${
-                          done
-                            ? "bg-fg border-fg text-canvas"
-                            : active
-                            ? "border-fg"
-                            : "border-line-strong"
-                        }`}
-                      >
-                        {done ? (
-                          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
-                          </svg>
-                        ) : active ? (
-                          <span className="w-2.5 h-2.5 border-2 border-line-strong border-t-fg rounded-full animate-spin" />
-                        ) : null}
-                      </span>
-                      <div>
-                        <p className={`text-sm ${done || active ? "text-fg" : "text-fg-faint"}`}>{s.label}</p>
-                        <p className="text-xs text-fg-faint">{s.sub}</p>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ol>
-              <div className="mt-6 h-1 rounded-full bg-line overflow-hidden">
-                <div
-                  className="h-full bg-fg transition-all duration-1000"
-                  style={{ width: `${Math.min(95, (elapsedSeconds / 40) * 100)}%` }}
-                />
-              </div>
+          <div className="flex justify-between gap-2 mt-2 shrink-0">
+            <div role="group" aria-label="Camera" className="grid grid-cols-3 flex-1 max-w-[270px] bg-blue-dark">
+              {CAMERAS.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  aria-pressed={cameraPreset === c.id}
+                  onClick={() => snap(c.id)}
+                  className={tab(cameraPreset === c.id)}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+            <div role="group" aria-label="View" className="flex bg-blue-dark">
+              <ToolButton icon="wireframe" label="Wireframe" pressed={wireframe} onClick={() => setWireframe((v) => !v)} />
+              <ToolButton icon="rotate" label="Auto-rotate" pressed={autoRotate} onClick={() => setAutoRotateChoice(!autoRotate)} />
+              <ToolButton
+                icon={isFullscreen ? "exitFullscreen" : "fullscreen"}
+                label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+                onClick={() => setIsFullscreen((v) => !v)}
+              />
             </div>
           </div>
-        )}
-      </div>
 
-      {/* Footer */}
-      <div className="px-3 h-14 border-t border-line flex items-center justify-between gap-2 bg-surface">
-        <div className="text-xs min-w-0">
-          {modelUrl ? (
-            <span className="inline-flex items-center gap-2 text-fg">
-              <span className="w-1.5 h-1.5 rounded-full bg-fg" />
-              Ready
-              {inferenceTime != null && <span className="text-fg-faint font-mono">· {inferenceTime.toFixed(1)}s</span>}
-            </span>
-          ) : (
-            <span className="text-fg-faint">No model yet</span>
-          )}
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleSnapshot}
-            disabled={isLoading}
-            className="btn-secondary !h-9 !px-3.5 !text-xs disabled:opacity-40"
-            title="Save a PNG of the viewport"
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
-            </svg>
-            <span className="hidden sm:inline">PNG</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleDownload}
-            disabled={!modelUrl || isLoading}
-            className="btn-primary !h-9 !px-4 !text-xs disabled:opacity-40 disabled:pointer-events-none disabled:shadow-none"
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-            </svg>
-            Download .GLB
-          </button>
+          <div className={`relative -mx-2 ${isFullscreen ? "flex-1 min-h-[200px]" : "h-[360px] lg:h-auto lg:flex-1 lg:min-h-[160px]"}`}>
+            <div className="absolute inset-0">
+              <DynamicModelViewer
+                modelUrl={modelUrl}
+                isLoading={isLoading}
+                wireframe={wireframe}
+                autoRotate={autoRotate}
+                reducedMotion={reducedMotion}
+                lightingMode={lightingMode}
+                cameraPreset={cameraPreset}
+                cameraNonce={cameraNonce}
+                onCaptureRef={captureRef}
+                onModelError={onModelError}
+              />
+            </div>
+          </div>
+
+          <div className="shrink-0">
+            {isLoading ? (
+              <Progress elapsedSeconds={elapsedSeconds} />
+            ) : modelUrl ? (
+              <>
+                <h3 className="font-display text-[28px] xl:text-[32px] short:text-2xl leading-[1.3] break-words line-clamp-2">
+                  {detectedLabel || "Your model"}
+                </h3>
+                <p className="text-[19px] leading-6 font-semibold">
+                  {inferenceTime != null ? `Ready in ${inferenceTime.toFixed(1)} seconds` : "Ready"}
+                </p>
+              </>
+            ) : (
+              <>
+                <h3 className="font-display text-[28px] xl:text-[32px] short:text-2xl leading-[1.3]">No model yet</h3>
+                <p className="text-lg leading-6 font-semibold">
+                  Your model will appear here. Drag to turn it, scroll to zoom.{" "}
+                  {onLoadSample && (
+                    <button type="button" onClick={onLoadSample} className="underline underline-offset-4 decoration-2 max-lg:min-h-11">
+                      Try the demo model
+                    </button>
+                  )}
+                </p>
+              </>
+            )}
+          </div>
+
+          <div className="flex gap-2.5 mt-6 short:mt-3 shrink-0">
+            <button
+              type="button"
+              onClick={handleSnapshot}
+              disabled={isLoading}
+              title="Save a PNG of the 3D view"
+              className="h-[72px] short:h-14 w-[104px] xl:w-[130px] shrink-0 inline-flex items-center justify-center gap-2.5 border-3 border-paper bg-blue text-xl font-bold enabled:hover:bg-blue-dark disabled:border-paper/60 disabled:text-paper/80 disabled:cursor-not-allowed"
+            >
+              <Icon name="camera" className="w-[22px] h-[22px]" />
+              PNG
+            </button>
+            <button
+              type="button"
+              onClick={handleDownload}
+              disabled={!modelUrl || isLoading}
+              className="h-[72px] short:h-14 min-w-0 flex-1 inline-flex items-center justify-center gap-3 bg-yellow text-ink font-display text-lg xl:text-[22px] whitespace-nowrap enabled:hover:bg-[#fff0a0] disabled:bg-blue-dark disabled:text-paper/80 disabled:cursor-not-allowed"
+            >
+              <Icon name="download" className="w-6 h-6 max-[400px]:hidden lg:hidden xl:block" strokeWidth={2.6} />
+              Download .GLB
+            </button>
+          </div>
         </div>
       </div>
-    </div>
+    </section>
   );
 }

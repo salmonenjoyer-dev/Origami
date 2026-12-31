@@ -35,3 +35,16 @@ export function Wordmark() {
     </span>
   );
 }
+
+/** Full-colour mark for the studio header (ink background). */
+export function ColourLogo({ className = "w-9 h-9" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 36 36" className={className} fill="none" aria-hidden="true">
+      <path d="M18 5.3 5.3 18 18 30.7M5.3 18H18" stroke="#fff" strokeWidth="1.6" strokeLinejoin="round" />
+      <path d="m18 5.3 11.3 5.1-5.4 5.5-5.9-3.2z" fill="#fff" />
+      <path d="m18 12.7 5.9 3.2v8.4L18 18z" className="fill-pink" />
+      <path d="m23.9 15.9 6.8-3v8.5l-6.8 2.9z" className="fill-yellow" />
+      <path d="m18 18 5.9 6.3-5.9 6.4z" fill="#3f86f5" />
+    </svg>
+  );
+}

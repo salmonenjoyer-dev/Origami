@@ -2,11 +2,14 @@
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { StudioHeader } from "../components/StudioHeader";
-import { DrawingCanvas } from "../components/DrawingCanvas";
+import { StudioNotice } from "../components/StudioNotice";
+import { DrawStrip, DrawStripHandle } from "../components/DrawStrip";
+import { DescribeStrip } from "../components/DescribeStrip";
 import { Viewport3D } from "../components/Viewport3D";
 import { GuideDrawer } from "../components/GuideDrawer";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const SAMPLE_URL = "/samples/sample_model.glb";
 
 interface Generate3DResponse {
   status: string;
@@ -36,10 +39,18 @@ export default function OrigamiStudioPage() {
   const [isPreview, setIsPreview] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
-  const [presetRequest, setPresetRequest] = useState<{ id: string; nonce: number } | null>(null);
+  const [hasDrawn, setHasDrawn] = useState(false);
   const [isGuideOpen, setIsGuideOpen] = useState(false);
 
+  const drawRef = useRef<DrawStripHandle>(null);
   const blobUrlRef = useRef<string | null>(null);
+
+  /** Shows a model from an object URL and frees the one it replaces. */
+  const showModel = useCallback((url: string) => {
+    if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+    blobUrlRef.current = url;
+    setModelUrl(url);
+  }, []);
 
   // Health check
   useEffect(() => {
@@ -65,8 +76,13 @@ export default function OrigamiStudioPage() {
     if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
   }, []);
 
+  // Shared by the Generate button and Ctrl + Enter.
   const handleGenerate3D = useCallback(
-    async (imageBase64: string) => {
+    async () => {
+      if (isLoading || !hasDrawn) return;
+      const imageBase64 = drawRef.current?.toImage();
+      if (!imageBase64) return;
+
       setIsLoading(true);
       setError(null);
       try {
@@ -94,11 +110,7 @@ export default function OrigamiStudioPage() {
         const data: Generate3DResponse = await res.json();
         if (!data.glb_base64) throw new Error("The pipeline returned no 3D model data.");
 
-        if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
-        const url = base64ToBlobUrl(data.glb_base64);
-        blobUrlRef.current = url;
-
-        setModelUrl(url);
+        showModel(base64ToBlobUrl(data.glb_base64));
         setDetectedLabel(data.detected_label || null);
         setInferenceTime(data.inference_time_seconds ?? null);
         setIsPreview(!!data.is_preview);
@@ -117,87 +129,88 @@ export default function OrigamiStudioPage() {
         setIsLoading(false);
       }
     },
-    [prompt, removeBackground]
+    [hasDrawn, isLoading, prompt, removeBackground, showModel]
   );
 
-  const handleLoadSample = useCallback(() => {
-    setModelUrl("/samples/sample_model.glb");
-    setDetectedLabel("Origami Crane Demo");
-    setInferenceTime(1.8);
-    setIsPreview(true);
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.key !== "Enter" || isGuideOpen) return;
+      e.preventDefault();
+      handleGenerate3D();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleGenerate3D, isGuideOpen]);
+
+  const handleLoadSample = useCallback(async () => {
     setError(null);
+    try {
+      const res = await fetch(SAMPLE_URL);
+      if (!res.ok) throw new Error(`Sample request failed (${res.status})`);
+      showModel(URL.createObjectURL(await res.blob()));
+      setDetectedLabel("Origami Crane Demo");
+      setInferenceTime(null);
+      setIsPreview(true);
+    } catch {
+      setError("Couldn't load the demo model. The sample file is missing from this install.");
+    }
+  }, [showModel]);
+
+  const handleModelError = useCallback(() => {
+    setModelUrl(null);
+    setIsPreview(false);
+    setError("Couldn't open that 3D model. The file is missing or damaged.");
   }, []);
 
+  const dismissNotice = () => {
+    setError(null);
+    setIsPreview(false);
+  };
+
   return (
-    <div className="h-screen w-screen flex flex-col bg-canvas text-fg overflow-hidden font-sans">
-      {/* Header */}
+    <div className="flex flex-col lg:h-dvh lg:overflow-hidden">
       <StudioHeader
+        apiBase={API_BASE}
         backendOnline={backendOnline}
+        isLoading={isLoading}
         onLoadSample={handleLoadSample}
         onOpenGuide={() => setIsGuideOpen(true)}
       />
 
-      {/* Status / Alert Banners */}
-      {(error || isPreview) && (
-        <div className="shrink-0 px-4 py-2 text-xs flex items-center justify-between gap-3 border-b border-line bg-surface backdrop-blur z-20">
-          {error && (
-            <div className="flex items-center gap-2 text-fg">
-              <span className="font-semibold uppercase tracking-wider text-[11px]">Error:</span>
-              <span className="truncate">{error}</span>
-            </div>
-          )}
-          {!error && isPreview && (
-            <div className="flex items-center gap-2 text-fg">
-              <span className="font-semibold uppercase tracking-wider text-[11px]">Notice:</span>
-              <span>GPU queue is busy, displaying preview demo mesh. Real generation will retry when queue clears.</span>
-            </div>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              setError(null);
-              setIsPreview(false);
-            }}
-            className="icon-btn !h-6 !px-2 text-[11px]"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
+      {error ? (
+        <StudioNotice tone="error" onDismiss={dismissNotice}>
+          {error}
+        </StudioNotice>
+      ) : isPreview ? (
+        <StudioNotice tone="notice" onDismiss={dismissNotice}>
+          GPU queue is busy, displaying preview demo mesh. Real generation will retry when queue clears.
+        </StudioNotice>
+      ) : null}
 
-      {/* Main Studio Dual-Pane Viewport */}
-      <main className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-line overflow-hidden">
-        {/* Left Column: 2D Canvas */}
-        <div className="h-full min-h-0 overflow-hidden">
-          <DrawingCanvas
-            onGenerate={handleGenerate3D}
-            isLoading={isLoading}
-            prompt={prompt}
-            setPrompt={setPrompt}
-            removeBackground={removeBackground}
-            setRemoveBackground={setRemoveBackground}
-            presetRequest={presetRequest}
-          />
-        </div>
-
-        {/* Right Column: 3D Viewport */}
-        <div className="h-full min-h-0 overflow-hidden">
-          <Viewport3D
-            modelUrl={modelUrl}
-            isLoading={isLoading}
-            detectedLabel={detectedLabel}
-            inferenceTime={inferenceTime}
-            elapsedSeconds={elapsedSeconds}
-            onLoadSample={handleLoadSample}
-          />
-        </div>
+      {/* Three torn paper strips: side by side on wide screens, stacked below 1024px */}
+      <main className="lg:flex-1 lg:min-h-0 lg:grid lg:grid-rows-[minmax(0,1fr)] lg:grid-cols-[minmax(0,546fr)_minmax(290px,361fr)_minmax(0,533fr)]">
+        <DrawStrip ref={drawRef} isLoading={isLoading} hasDrawn={hasDrawn} setHasDrawn={setHasDrawn} onPresetPrompt={setPrompt} />
+        <DescribeStrip
+          prompt={prompt}
+          setPrompt={setPrompt}
+          removeBackground={removeBackground}
+          setRemoveBackground={setRemoveBackground}
+          isLoading={isLoading}
+          canGenerate={hasDrawn}
+          onGenerate={handleGenerate3D}
+        />
+        <Viewport3D
+          modelUrl={modelUrl}
+          isLoading={isLoading}
+          detectedLabel={detectedLabel}
+          inferenceTime={inferenceTime}
+          elapsedSeconds={elapsedSeconds}
+          onLoadSample={handleLoadSample}
+          onModelError={handleModelError}
+        />
       </main>
 
-      {/* Slide-over Guide & FAQ Drawer */}
-      <GuideDrawer
-        isOpen={isGuideOpen}
-        onClose={() => setIsGuideOpen(false)}
-      />
+      <GuideDrawer isOpen={isGuideOpen} onClose={() => setIsGuideOpen(false)} />
     </div>
   );
 }

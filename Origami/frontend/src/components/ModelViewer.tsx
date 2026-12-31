@@ -8,6 +8,7 @@ import {
   useGLTF,
   ContactShadows,
   Float,
+  Edges,
 } from "@react-three/drei";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import * as THREE from "three";
@@ -19,11 +20,15 @@ export interface ModelViewerProps {
   isLoading: boolean;
   wireframe: boolean;
   autoRotate: boolean;
+  /** Keeps the placeholder and loader still. */
+  reducedMotion: boolean;
   lightingMode: LightingMode;
   cameraPreset?: "iso" | "front" | "top" | null;
   /** Increment to re-apply the same camera preset (e.g. after the user orbits away). */
   cameraNonce?: number;
   onCaptureRef?: React.MutableRefObject<(() => string | null) | null>;
+  /** Called when a model file cannot be loaded or read. */
+  onModelError?: () => void;
 }
 
 interface ModelProps {
@@ -69,6 +74,27 @@ function Model({ url, wireframe, lightingMode }: ModelProps) {
   }, [scene, wireframe, lightingMode]);
 
   return <primitive object={clonedScene} />;
+}
+
+/** Stops a broken model file from taking the whole page down. */
+class ModelErrorBoundary extends React.Component<
+  { url: string; onError?: () => void; children: React.ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch() {
+    useGLTF.clear(this.props.url);
+    this.props.onError?.();
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
 }
 
 // Lighting Rig Component based on selected mode (monochrome: all-white key/fill/rim)
@@ -159,37 +185,30 @@ function SnapshotBridge({
   return null;
 }
 
-// 3D Placeholder Mesh with origami aesthetic
-function PlaceholderMesh() {
+interface StandInProps {
+  wireframe: boolean;
+  still: boolean;
+}
+
+/** Folded-paper stand-in shown until there is a model. */
+function PlaceholderMesh({ wireframe, still }: StandInProps) {
   return (
-    <Float speed={2.5} rotationIntensity={1.2} floatIntensity={1.5}>
-      <mesh position={[0, 0.1, 0]}>
-        <octahedronGeometry args={[1.3, 0]} />
-        <meshStandardMaterial
-          color="#71717a"
-          wireframe
-          transparent
-          opacity={0.65}
-          roughness={0.1}
-          metalness={0.9}
-        />
+    <Float speed={still ? 0 : 2.5} rotationIntensity={1.2} floatIntensity={1.5}>
+      <mesh position={[0, 0.4, 0]}>
+        <octahedronGeometry args={[1.1, 0]} />
+        <meshStandardMaterial color="#ff5fa8" flatShading wireframe={wireframe} />
+        {!wireframe && <Edges color="#141414" lineWidth={2.5} />}
       </mesh>
     </Float>
   );
 }
 
-// 3D Visual Loader
-function LoaderIndicator() {
+function LoaderIndicator({ still }: Pick<StandInProps, "still">) {
   return (
-    <Float speed={5} rotationIntensity={2.5} floatIntensity={0.6}>
+    <Float speed={still ? 0 : 5} rotationIntensity={2.5} floatIntensity={0.6}>
       <mesh position={[0, 0.1, 0]}>
         <icosahedronGeometry args={[1.1, 1]} />
-        <meshStandardMaterial
-          color="#71717a"
-          wireframe
-          transparent
-          opacity={0.85}
-        />
+        <meshBasicMaterial color="#ffffff" wireframe />
       </mesh>
     </Float>
   );
@@ -200,10 +219,12 @@ export default function ModelViewer({
   isLoading,
   wireframe,
   autoRotate,
+  reducedMotion,
   lightingMode,
   cameraPreset,
   cameraNonce,
   onCaptureRef,
+  onModelError,
 }: ModelViewerProps) {
   const controlsRef = useRef<OrbitControlsImpl>(null);
 
@@ -219,26 +240,24 @@ export default function ModelViewer({
         <CameraHandler cameraPreset={cameraPreset} cameraNonce={cameraNonce} controlsRef={controlsRef} />
         <SnapshotBridge onCaptureRef={onCaptureRef} />
 
-        <Suspense fallback={<LoaderIndicator />}>
+        <Suspense fallback={<LoaderIndicator still={reducedMotion} />}>
           {isLoading ? (
-            <LoaderIndicator />
+            <LoaderIndicator still={reducedMotion} />
           ) : modelUrl ? (
-            <Center top position={[0, -0.2, 0]}>
-              <Model
-                url={modelUrl}
-                wireframe={wireframe}
-                lightingMode={lightingMode}
-              />
-            </Center>
+            <ModelErrorBoundary key={modelUrl} url={modelUrl} onError={onModelError}>
+              <Center top position={[0, -0.2, 0]}>
+                <Model
+                  url={modelUrl}
+                  wireframe={wireframe}
+                  lightingMode={lightingMode}
+                />
+              </Center>
+            </ModelErrorBoundary>
           ) : (
-            <PlaceholderMesh />
+            <PlaceholderMesh wireframe={wireframe} still={reducedMotion} />
           )}
         </Suspense>
 
-        <gridHelper
-          args={[10, 20, "#a1a1aa", "#71717a"]}
-          position={[0, -0.9, 0]}
-        />
         <ContactShadows
           position={[0, -0.89, 0]}
           opacity={0.6}
