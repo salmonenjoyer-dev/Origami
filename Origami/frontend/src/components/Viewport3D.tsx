@@ -27,7 +27,7 @@ interface Viewport3DProps {
 }
 
 const STAGES = [
-  { label: "Understanding your sketch", sub: "Gemini vision", until: 4 },
+  { label: "Understanding your sketch", sub: "Shading the outline", until: 4 },
   { label: "Isolating the subject", sub: "Background segmentation", until: 9 },
   { label: "Building the 3D mesh", sub: "3D reconstruction", until: Infinity },
 ];

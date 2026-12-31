@@ -1,8 +1,9 @@
-"""Outline sketches are shaded by Gemini before the 3D step. Pictures are left alone."""
+"""Outline sketches are shaded by a free Space before the 3D step. Pictures are left alone."""
 
 import asyncio
 import base64
 import io
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -50,22 +51,24 @@ def test_filled_drawings_photos_and_blank_pages_are_not(picture):
 
 @pytest.fixture
 def run(monkeypatch):
-    """Runs the pipeline with fakes. Returns what the 3D step was given."""
-    monkeypatch.setenv("GEMINI_API_KEY", "key")
+    """Runs the pipeline with fakes. Returns what each step was given."""
+    monkeypatch.setenv("HF_TOKEN", "token")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("SHADE_SKETCHES", raising=False)
-    monkeypatch.setattr(pipeline, "_describe_image", lambda *_: "coffee mug")
-    seen = SimpleNamespace(requests=[], mesh=None)
-    shaded = Image.new("RGB", (64, 64), "red")
-    seen.reply = SimpleNamespace(output_image=SimpleNamespace(data=to_base64(shaded)))
+    shaded = "data:image/png;base64," + to_base64(Image.new("RGB", (64, 64), "red"))
+    seen = SimpleNamespace(requests=[], mesh=None, reply={"image": shaded, "status": "success"})
 
-    def create(**request):
-        seen.requests.append(request)
-        if isinstance(seen.reply, Exception):
-            raise seen.reply
-        return seen.reply
+    class FakeClient:
+        def __init__(self, space, token, **_):
+            assert token == "token"
 
-    fake = SimpleNamespace(interactions=SimpleNamespace(create=create))
-    monkeypatch.setattr(pipeline.genai, "Client", lambda api_key: fake)
+        def predict(self, **inputs):
+            seen.requests.append(inputs)
+            if isinstance(seen.reply, Exception):
+                raise seen.reply
+            return seen.reply
+
+    monkeypatch.setattr(pipeline, "Client", FakeClient)
 
     def generate_mesh(image, remove_background, token):
         seen.mesh = (image.size, remove_background)
@@ -88,8 +91,15 @@ def test_a_sketch_is_shaded_before_the_3d_step(run):
     seen = run(outline(8))
     # Our own white backdrop is always removed, or it would become a slab
     assert seen.mesh == ((64, 64), True)
-    text = seen.requests[0]["input"][0]["text"]
-    assert "coffee mug" in text and "low poly" in text
+    [request] = seen.requests
+    assert "a mug, low poly" in request["prompt"]
+    [picture] = json.loads(request["images_b64_json"])
+    assert picture.startswith("data:image/png;base64,")
+
+
+def test_a_sketch_without_a_description_is_still_shaded(run):
+    seen = run(outline(8), prompt=None)
+    assert "the object in the sketch" in seen.requests[0]["prompt"]
 
 
 def test_a_picture_goes_straight_to_the_3d_step(run):
@@ -97,7 +107,9 @@ def test_a_picture_goes_straight_to_the_3d_step(run):
     assert seen.requests == [] and seen.mesh == (SIZE, False)
 
 
-@pytest.mark.parametrize("reply", [RuntimeError("billing"), SimpleNamespace(output_image=None)])
+@pytest.mark.parametrize(
+    "reply", [RuntimeError("quota"), {"image": "", "status": "blocked", "message": "no"}]
+)
 def test_the_sketch_itself_is_used_when_shading_fails(run, reply):
     run.seen.reply = reply
     assert run(outline(8)).mesh == (SIZE, False)
@@ -108,7 +120,8 @@ def test_shading_can_be_switched_off(run, monkeypatch):
     assert run(outline(8)).requests == []
 
 
-def test_shading_needs_a_key(run, monkeypatch):
-    monkeypatch.delenv("GEMINI_API_KEY")
+def test_shading_needs_a_token(run, monkeypatch):
+    # Without an account there is only enough free GPU time for the 3D step
+    monkeypatch.delenv("HF_TOKEN")
     seen = run(outline(8))
     assert seen.requests == [] and seen.mesh == (SIZE, False)

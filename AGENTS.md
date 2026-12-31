@@ -12,7 +12,7 @@ Sketch-to-3D studio: Next.js 14 + React Three Fiber frontend, FastAPI backend th
 ## Map
 
 - `Origami/backend/app/main.py` — routes `GET /api/health`, `POST /api/generate-3d`; `PipelineError` handler.
-- `Origami/backend/app/pipeline.py` — Gemini describe → HF Space generate → GLB. Every stage degrades to a fallback; keep it that way when editing.
+- `Origami/backend/app/pipeline.py` — Gemini describe (optional) → HF Space shades outline sketches → HF Space generate → GLB. Every stage degrades to a fallback; keep it that way when editing.
 - `Origami/backend/app/schemas.py` — request/response contract shared with the frontend.
 - `Origami/frontend/src/app/page.tsx` — studio page, calls the API via `NEXT_PUBLIC_API_URL` (default `http://localhost:8000`).
 - `Origami/frontend/src/components/` — `DrawingCanvas` (2D input), `Viewport3D` / `ModelViewer` (R3F), `site/` (marketing sections).

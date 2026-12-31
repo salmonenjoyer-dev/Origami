@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import io
+import json
 import os
 import random
 import tempfile
@@ -32,9 +33,9 @@ _RETRYABLE_CODES = {429, 500, 503, 504}
 _MAX_RETRIES = 3
 _BASE_DELAY = 1.5
 
-# Paid per picture (no free tier), so it only runs on outline sketches
-_GEMINI_IMAGE_MODEL = "gemini-3.1-flash-lite-image"
-_GEMINI_IMAGE_TIMEOUT_SECONDS = 60
+# Free image editor that turns outline sketches into shaded pictures
+_SHADING_SPACE = "prithivMLmods/FireRed-Image-Edit-1.0-Fast"
+_SHADING_STEPS = 4
 
 _DEFAULT_HF_SPACES = ["tencent/Hunyuan3D-2.1", "VAST-AI/TripoSG"]
 _HF_TIMEOUT_SECONDS = 60  # Spaces can take a while to answer when they wake up
@@ -147,38 +148,39 @@ def _is_outline_sketch(image: Image.Image) -> bool:
     return solid_pixels < 0.02 * ink_pixels
 
 
-def _shade_sketch(
-    image: Image.Image, description: str, prompt: str | None, api_key: str
-) -> Image.Image:
-    """Ask Gemini to turn an outline into a shaded picture with visible volume."""
+def _shade_sketch(image: Image.Image, subject: str | None, token: str) -> Image.Image:
+    """Turn an outline into a shaded picture with visible volume."""
+    # The angled view matters: from a side view the 3D step has to guess the
+    # depth, and stretches the shape
     instructions = (
-        f"Turn this line drawing of {description} into a clean, shaded render of "
-        "one solid 3D object. Keep the drawing's shape, proportions and parts. "
-        "Fill in the surfaces: the lines are edges, not wires. Show it from a "
-        "slight three-quarter angle with soft, even light, centred and fully in "
-        "frame, on a plain white background. No text, outlines, ground or shadow."
+        "Turn this sketch into a photo of a real, solid 3D model of "
+        f"{subject or 'the object in the sketch'}, with natural proportions and "
+        "depth. Rotate the camera 45 degrees to the side and slightly above, so the "
+        "front, side and top of the object are all clearly visible. Keep the "
+        "sketch's parts and style. The lines are edges of filled surfaces, not "
+        "wires. Matte light grey material, soft even light, the whole object "
+        "centred on a plain white background. No outlines, no text, no ground, "
+        "no shadow."
     )
-    if prompt:
-        instructions += f"\nThe artist describes it as: {prompt}"
-
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
-    client = genai.Client(api_key=api_key)
-    interaction = client.interactions.create(
-        model=_GEMINI_IMAGE_MODEL,
-        input=[
-            {"type": "text", "text": instructions},
-            {
-                "type": "image",
-                "data": base64.b64encode(buffer.getvalue()).decode("ascii"),
-                "mime_type": "image/png",
-            },
-        ],
-        timeout=_GEMINI_IMAGE_TIMEOUT_SECONDS,
+    picture = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+
+    client = Client(
+        _SHADING_SPACE, token=token, httpx_kwargs={"timeout": _HF_TIMEOUT_SECONDS}
     )
-    if interaction.output_image is None:
-        raise ValueError("Gemini returned no picture")
-    return _decode_image(interaction.output_image.data)
+    result = client.predict(
+        images_b64_json=json.dumps([picture]),
+        prompt=instructions,
+        seed=_SEED,
+        randomize_seed=False,
+        guidance_scale=1.0,
+        steps=_SHADING_STEPS,
+        api_name="/edit_image",
+    )
+    if not result.get("image"):
+        raise ValueError(result.get("message") or "the Space returned no picture")
+    return _decode_image(result["image"])
 
 
 def _find_glb_path(result: Any) -> Path:
@@ -340,10 +342,11 @@ async def generate_model(request: GenerationRequest) -> GenerationResponse:
 
     remove_background = request.remove_background
     shading_on = os.getenv("SHADE_SKETCHES", "true").strip().lower() != "false"
-    if gemini_api_key and shading_on and _is_outline_sketch(image):
+    hf_token = os.getenv("HF_TOKEN")
+    if hf_token and shading_on and _is_outline_sketch(image):
         try:
             image = await asyncio.to_thread(
-                _shade_sketch, image, description, request.prompt, gemini_api_key
+                _shade_sketch, image, request.prompt, hf_token
             )
             # The white backdrop is ours, and would become a slab in the mesh
             remove_background = True
@@ -355,7 +358,7 @@ async def generate_model(request: GenerationRequest) -> GenerationResponse:
             _generate_mesh,
             image,
             remove_background,
-            os.getenv("HF_TOKEN"),
+            hf_token,
         )
     except PipelineError:
         raise
